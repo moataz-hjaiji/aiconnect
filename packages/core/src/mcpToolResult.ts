@@ -63,21 +63,55 @@ function unmirrored({ content = [], structuredContent }: ResultContent): unknown
     : structuredContent;
 }
 
-// The blocks, with a text that holds a sentence and then the structured content as JSON split in two, so the model
-// reads the data once. The JSON is looked for at the first bracket only, so a long text is parsed once.
-function separated(result: ResultContent): ContentBlock[] {
-  const { content = [] } = result;
-  const structured = unmirrored(result);
+// A label or a Markdown link can open a bracket before the data. Walk back from the last bracket instead,
+// skipping brackets inside JSON strings. Only one candidate goes to mirrors, which still checks the whole value.
+function trailingJsonStart(text: string): number {
+  const end = text.trimEnd().length - 1;
+  if (text[end] !== '}' && text[end] !== ']') {
+    return -1;
+  }
+  let depth = 0;
+  let quoted = false;
+  for (let i = end; i >= 0; i--) {
+    const char = text[i];
+    if (char === '"') {
+      // An odd run of backslashes escapes the quote.
+      let start = i;
+      while (text[start - 1] === '\\') {
+        start--;
+      }
+      if ((i - start) % 2 === 0) {
+        quoted = !quoted;
+      }
+      i = start;
+    } else if (!quoted && (char === '}' || char === ']')) {
+      depth++;
+    } else if (!quoted && (char === '{' || char === '[')) {
+      depth--;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+// Keep the label as text even when it looks like a JSON list, such as an order number in square brackets.
+// Parsing that label as a block could round a long number. The matching JSON also keeps its original digits.
+function separated(content: ContentBlock[], structured: unknown): (ContentBlock | [label: string, json: string])[] {
   if (structured === undefined) {
     return content;
   }
-  return content.flatMap((block) => {
-    const start = block.type === 'text' ? block.text.search(/[{[]/) : -1;
-    if (block.type !== 'text' || start < 1) {
-      return [block];
+  return content.map((block) => {
+    if (block.type !== 'text') {
+      return block;
     }
-    const json = { ...block, text: block.text.slice(start) };
-    return mirrors(json, structured) ? [{ ...block, text: block.text.slice(0, start).trimEnd() }, json] : [block];
+    const start = trailingJsonStart(block.text);
+    if (start < 1) {
+      return block;
+    }
+    const text = block.text.slice(start);
+    return mirrors({ ...block, text }, structured) ? [block.text.slice(0, start).trimEnd(), text] : block;
   });
 }
 
@@ -100,12 +134,11 @@ export function toolResultText(result: ResultContent): string {
   if (content.length === 0) {
     return JSON.stringify(structured);
   }
-  const blocks = separated(result);
-  if (blocks.length > content.length) {
-    // The JSON goes in as the tool wrote it, which keeps every digit of a long id. The whole stays one JSON document,
-    // so the answer guard still finds each address as a field.
-    const items = blocks.map((block) =>
-      block.type === 'text' && mirrors(block, structured) ? block.text : JSON.stringify(blockValue(block)));
+  const blocks = separated(content, structured);
+  if (blocks.some(Array.isArray)) {
+    // A single JSON document keeps the tool's addresses in fields the answer guard can read.
+    const items = blocks.flatMap((block) =>
+      Array.isArray(block) ? [JSON.stringify(block[0]), block[1]] : [JSON.stringify(blockValue(block))]);
     return `{"content":[${items.join(',')}]}`;
   }
   if (!repeatsBlocks(structured, content)) {
@@ -137,10 +170,11 @@ export function toolResultContent(result: ResultContent, images: boolean): strin
   if (!images || !content.some((block) => block.type === 'image')) {
     return toolResultText(result);
   }
-  const blocks = separated(result);
-  const structured = unmirrored({ ...result, content: blocks });
-  const parts = blocks.map(blockPart);
-  return structured === undefined
+  const structured = unmirrored(result);
+  const blocks = separated(content, structured);
+  const parts = blocks.flatMap((block) =>
+    Array.isArray(block) ? block.map((text) => ({ type: 'text' as const, text })) : [blockPart(block)]);
+  return structured === undefined || blocks.some(Array.isArray)
     ? parts
     : [...parts, { type: 'text', text: JSON.stringify({ structuredContent: structured }) }];
 }

@@ -395,6 +395,10 @@ function serverWithRichResults() {
     server.registerTool('returns', { description: 'The returns page' }, async () => ({
       content: [{ type: 'resource', resource: { uri: 'https://shop.example/returns', text: 'Within 30 days' } }],
     }));
+    server.registerTool('availability', { description: 'Availability' }, async () => ({
+      content: [{ type: 'text', text: 'See [stock](https://shop.example/stock).\n{"copies":3}' }],
+      structuredContent: { copies: 3 },
+    }));
     server.registerTool('stock', { description: 'Stock' }, async () => ({
       content: [],
       structuredContent: { copies: 3 },
@@ -420,6 +424,12 @@ test('a result that is not text still tells the model what the tool returned', a
   assert.equal(await source.callTool('stock', {}), '{"copies":3}');
   assert.equal(await source.callTool('order', {}),
     toolError('{"content":[{"type":"resource_link","name":"Help","uri":"https://shop.example/help"}]}'));
+});
+
+test('an MCP tool that puts a Markdown link before its JSON sends the data once', async (context) => {
+  const source = new McpToolSource(await listening(serverWithRichResults(), context));
+  assert.equal(await source.callTool('availability', {}),
+    '{"content":["See [stock](https://shop.example/stock).",{"copies":3}]}');
 });
 
 test('a cover reaches a model that reads images as an image part, and its error stays text', async (context) => {

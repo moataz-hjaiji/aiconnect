@@ -63,6 +63,45 @@ test('structured content that differs from the JSON after a sentence is kept bes
   });
 });
 
+test('a bracketed label before nested JSON keeps the label and one exact copy of the data', () => {
+  const url = 'https://shop.example/orders/A-17';
+  const row = { url, note: 'Use the "}" key [left] \\', items: [{ dish: 'Masala Dosa' }] };
+  for (const value of [row, [row]]) {
+    const json = JSON.stringify(value, null, 2).replace('"url"', '"id": 1234567890123456789, "url"');
+    const content = [{ type: 'text' as const, text: `[A-17] Ready.\n\n${json}\n` }];
+    const read = toolResultText({ content, structuredContent: JSON.parse(json) });
+    assert.equal(read, `{"content":["[A-17] Ready.",${json}\n]}`);
+    assert.ok(linkAllowed(url, { toolResults: [read] }));
+  }
+});
+
+test('a bracketed order number before the data stays text with every digit', () => {
+  const content = [{ type: 'text' as const, text: '[1234567890123456789] {"copies":3}' }];
+  const read = toolResultText({ content, structuredContent: { copies: 3 } });
+  assert.deepEqual(JSON.parse(read), { content: ['[1234567890123456789]', { copies: 3 }] });
+});
+
+test('a label before a JSON list beside an image keeps the parts in order', () => {
+  const content = [
+    { type: 'image' as const, data: 'aGk=', mimeType: 'image/png' },
+    { type: 'text' as const, text: '[Books] Available: ["Piranesi"]' },
+  ];
+  assert.deepEqual(toolResultContent({ content, structuredContent: ['Piranesi'] }, true), [
+    { type: 'image', url: 'data:image/png;base64,aGk=' },
+    { type: 'text', text: '[Books] Available:' },
+    { type: 'text', text: '["Piranesi"]' },
+  ]);
+});
+
+test('a bracketed label never hides extra, malformed or unfinished tool data', () => {
+  const structuredContent = { copies: 3 };
+  for (const suffix of ['{"copies":2}', '{"copies":3} left.', '{"copies":3', '{copies:3}']) {
+    const text = `[Stock] ${suffix}`;
+    const read = toolResultText({ content: [{ type: 'text', text }], structuredContent });
+    assert.deepEqual(JSON.parse(read), { content: [text], structuredContent });
+  }
+});
+
 // What the official Python SDK sends for a typed tool that returns no object: a list has one text block per item.
 function typed(result: unknown, ...texts: string[]) {
   return { content: texts.map((text) => ({ type: 'text' as const, text })), structuredContent: { result } };
